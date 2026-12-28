@@ -17,6 +17,57 @@ let recordedAudioUrl = "";
 let capturedAudioStream = null;
 let monitorAudioContext = null;
 
+const syllabusSelect = document.getElementById("syllabus-context");
+const SYLLABUS_DEFAULTS = ["Physics", "AI"];
+const SYLLABUS_STORAGE_KEY = "singularitySyllabuses";
+const SITE_SYLLABUS_STORAGE_KEY = "singularitySiteSyllabuses";
+function syllabusSiteKey(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "default";
+  }
+}
+let currentSiteKey = "default";
+async function loadSyllabusContext() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  currentSiteKey = syllabusSiteKey(tab?.url);
+  const stored = await chrome.storage.local.get([SYLLABUS_STORAGE_KEY, SITE_SYLLABUS_STORAGE_KEY]);
+  const options = [...new Set([...(Array.isArray(stored[SYLLABUS_STORAGE_KEY]) ? stored[SYLLABUS_STORAGE_KEY] : []), ...SYLLABUS_DEFAULTS])];
+  const selectedBySite = stored[SITE_SYLLABUS_STORAGE_KEY] || {};
+  const selected = options.includes(selectedBySite[currentSiteKey]) ? selectedBySite[currentSiteKey] : "Physics";
+  syllabusSelect.replaceChildren(...options.map((name) => {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    return option;
+  }));
+  syllabusSelect.value = selected;
+}
+syllabusSelect.addEventListener("change", async () => {
+  const stored = await chrome.storage.local.get(SITE_SYLLABUS_STORAGE_KEY);
+  const selectedBySite = stored[SITE_SYLLABUS_STORAGE_KEY] || {};
+  selectedBySite[currentSiteKey] = syllabusSelect.value;
+  await chrome.storage.local.set({ [SITE_SYLLABUS_STORAGE_KEY]: selectedBySite });
+});
+document.getElementById("add-syllabus").addEventListener("click", async () => {
+  const name = window.prompt("New syllabus name");
+  if (!name?.trim()) return;
+  const clean = name.trim().slice(0, 80);
+  const stored = await chrome.storage.local.get([SYLLABUS_STORAGE_KEY, SITE_SYLLABUS_STORAGE_KEY]);
+  const options = [...new Set([...(stored[SYLLABUS_STORAGE_KEY] || SYLLABUS_DEFAULTS), clean])];
+  const selectedBySite = stored[SITE_SYLLABUS_STORAGE_KEY] || {};
+  selectedBySite[currentSiteKey] = clean;
+  await chrome.storage.local.set({ [SYLLABUS_STORAGE_KEY]: options, [SITE_SYLLABUS_STORAGE_KEY]: selectedBySite });
+  await loadSyllabusContext();
+});
+chrome.tabs.onActivated.addListener(loadSyllabusContext);
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (tab.active && (changeInfo.url || changeInfo.status === "complete")) loadSyllabusContext();
+});
+loadSyllabusContext();
+
 function timestampName(prefix, extension) {
   return `Singularity/${prefix}-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
 }

@@ -123,10 +123,22 @@ function titleFromChatResponse(text) {
 }
 
 function buildPageTestPrompt(title, content, pageUrl, mode = "recall") {
+  if (mode === "explain_hindi" || mode === "explain_english") {
+    const language = mode === "explain_hindi" ? "Hindi" : "English";
+    return (
+      `Explain the page "${title || "Untitled"}" clearly in ${language}. ` +
+      "Use the attached screenshot as visual context and the extracted page text below as supporting context. " +
+      "Explain the main idea first, then important concepts, details, formulas or diagrams, and practical implications. " +
+      "Use structured markdown headings and concise examples. If the screenshot and text differ, mention the difference rather than guessing.\n\n" +
+      `Source page: ${pageUrl || ""}\n\n--- PAGE CONTENT ---\n${content}\n--- END PAGE CONTENT ---`
+    );
+  }
   const focus = mode === "maths"
     ? "Focus on equations, calculations, derivations, quantitative reasoning, and mathematical applications."
     : mode === "notations"
       ? "Focus on symbols, notation, variables, operators, units, and what each expression means."
+      : mode === "concepts"
+        ? "Focus on identifying, connecting, and clearly teaching the page's most important concepts. Begin with a concept map, then test understanding one concept at a time."
       : mode === "memorise"
         ? "Act as a memorisation coach. Organise the material into small logical chunks, identify the highest-value facts, and create concise associations, mnemonics, or memory cues where useful. Begin with a short memory map, then test one chunk at a time. Revisit missed or uncertain items at increasing intervals and require accurate retrieval before marking an item learned."
       : "Focus on active recall of the page's important facts, terms, concepts, and relationships.";
@@ -505,13 +517,28 @@ async function runPageTest(tab, payload) {
   if (!content) throw new Error("The wiki page has no testable content.");
   const title = String(payload?.title || "Wiki page").trim().slice(0, 240);
   const jobStartedAt = Date.now();
-  const mode = ["recall", "memorise", "maths", "notations"].includes(payload?.mode) ? payload.mode : "recall";
-  const modeLabel = mode === "maths" ? "maths" : mode === "notations" ? "notation" : mode === "memorise" ? "memorisation" : "recall";
-  const label = `Starting ${modeLabel} test: ${title}`;
-  const prompt = buildPageTestPrompt(title, content, payload?.pageUrl || tab?.url || "", mode);
+  const supportedModes = ["recall", "memorise", "maths", "notations", "concepts", "explain_hindi", "explain_english"];
+  const mode = supportedModes.includes(payload?.mode) ? payload.mode : "recall";
+  const storedSyllabuses = await chrome.storage.local.get(["singularitySyllabuses", "singularitySiteSyllabuses"]);
+  const syllabuses = storedSyllabuses.singularitySyllabuses || ["Physics", "AI"];
+  const siteSelections = storedSyllabuses.singularitySiteSyllabuses || {};
+  let siteKey = "default";
+  try { siteKey = new URL(payload?.pageUrl || tab?.url || "").hostname.toLowerCase().replace(/^www\./, ""); } catch {}
+  const syllabus = String(siteSelections[siteKey] || "Physics").trim();
+  const modeLabel = mode === "maths" ? "maths"
+    : mode === "notations" ? "notation"
+      : mode === "memorise" ? "memorisation"
+        : mode === "concepts" ? "concept"
+          : mode === "explain_hindi" ? "Hindi explanation"
+            : mode === "explain_english" ? "English explanation"
+              : "recall";
+  const isExplanation = mode.startsWith("explain_");
+  const label = `Starting ${modeLabel}${isExplanation ? "" : " test"}: ${title}`;
+  const scopedContent = `Current website: ${siteKey}\nSelected syllabus: ${syllabuses.includes(syllabus) ? syllabus : "Physics"}\nUse only material relevant to this syllabus from this website page. Ignore unrelated sections, navigation, and recommendations. If the page has no relevant material, say so instead of using unrelated content.\n\n${content}`;
+  const prompt = buildPageTestPrompt(title, scopedContent, payload?.pageUrl || tab?.url || "", mode);
 
   await chrome.storage.session.set({
-    pendingJob: { prompt, selection: content, mode: `page-test-${mode}`, title, jobStartedAt },
+    pendingJob: { prompt, selection: scopedContent, mode: `page-test-${mode}`, title, jobStartedAt, syllabus },
     jobStatus: { phase: "starting", label, jobStartedAt, log: [label] },
   });
   await chrome.storage.session.remove("promptResult");
@@ -523,7 +550,11 @@ async function runPageTest(tab, payload) {
     throw new Error(result.error || "Could not start the test in ChatGPT.");
   }
   await chrome.storage.session.set({ latestPanelReply: result.text });
-  await updateJobProgress("Test ready — answer question 1 in Singularity", "done", { jobStartedAt });
+  await updateJobProgress(
+    isExplanation ? `${modeLabel[0].toUpperCase()}${modeLabel.slice(1)} ready in Singularity` : "Test ready — answer question 1 in Singularity",
+    "done",
+    { jobStartedAt },
+  );
 }
 
 async function captureAndSend(tab) {
@@ -663,7 +694,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     openSidePanelFromGesture(tab);
     sendResponse({ ok: true });
-    runPageTest(tab, msg).catch(async (error) => {
+    const startPageWorkflow = async () => {
+      if (msg.includeScreenshot) {
+        await updateJobProgress("Capturing and attaching screenshot…", "screenshot");
+        await captureAndSend(tab);
+      }
+      await runPageTest(tab, msg);
+    };
+    startPageWorkflow().catch(async (error) => {
       const message = error instanceof Error ? error.message : String(error);
       await updateJobProgress(message, "failed");
       notifySidePanel({ type: "JOB_FAILED", error: message });

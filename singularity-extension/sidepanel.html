@@ -23,6 +23,7 @@
     }
     .bar-btn:hover { background: #333; }
     a.bar-btn { text-decoration: none; display: inline-flex; align-items: center; color: #fff; }
+    #syllabus-context { max-width: 130px; border: 1px solid #404040; background: #262626; color: #fff; border-radius: 6px; padding: 0.25rem 0.4rem; font: 11px "Segoe UI", sans-serif; }
     #progress-panel {
       display: none;
       background: #111;
@@ -83,6 +84,9 @@
     <span id="connection-dot" role="status" aria-label="Singularity connected" title="Singularity connected"></span>
     <button type="button" class="bar-btn" id="create-wiki" title="Create a wiki page from the latest ChatGPT response" aria-label="Create wiki page from latest response">📄＋</button>
     <span id="status">Singularity</span>
+    <label for="syllabus-context" style="font-size:11px">Syllabus</label>
+    <select id="syllabus-context" class="bar-btn" aria-label="Current session syllabus"></select>
+    <button type="button" class="bar-btn" id="add-syllabus" title="Create a syllabus option">＋</button>
     <a id="wiki-link" class="bar-btn" href="#" target="_blank" rel="noopener" hidden>Open page</a>
     <button type="button" class="bar-btn" id="options" title="Settings">⚙</button>
     <button type="button" class="bar-btn" id="reload" title="Reload ChatGPT">Reload</button>
