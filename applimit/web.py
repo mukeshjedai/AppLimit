@@ -947,6 +947,13 @@ def _get_store_with_fallback(allow_local: bool = True):
         raise
 
 
+def _syllabus_container(syllabus: str | None) -> str:
+    base = os.environ.get("APPLIMIT_AZURE_WIKI_CONTAINER", "applimit-wiki").strip() or "applimit-wiki"
+    name = re.sub(r"[^a-z0-9]+", "-", (syllabus or "Physics").strip().lower()).strip("-") or "physics"
+    # Keep the established Physics database intact. Other syllabuses get isolated containers.
+    return base if name == "physics" else f"{base}-{name}"
+
+
 def _store_save(page: dict[str, Any], allow_local: bool = True):
     store, backend, warn = _get_store_with_fallback(allow_local=allow_local)
     try:
@@ -1207,8 +1214,16 @@ def wiki_index(request: Request, q: str = "") -> HTMLResponse:
 
 
 @app.get("/api/wiki/folders/tree")
-def wiki_folders_tree() -> dict[str, Any]:
-    store, backend, warn = _folder_store_with_fallback(allow_local=True)
+def wiki_folders_tree(syllabus: str = "Physics") -> dict[str, Any]:
+    container = _syllabus_container(syllabus)
+    from applimit.offline_storage import enabled
+    if enabled():
+        store, backend, warn = WikiFolderStore("azure", container), "local-first", None
+    else:
+        try:
+            store, backend, warn = WikiFolderStore("azure", container), "azure", None
+        except Exception as e:
+            store, backend, warn = WikiFolderStore("local", container), "local", str(e)
     return {"tree": store.build_tree(), "backend": backend, "warning": warn}
 
 
@@ -2960,9 +2975,11 @@ def update_wiki_page_tags(page_id: str, body: WikiTagsUpdateRequest) -> dict[str
 
 
 @app.get("/api/wiki/pages/{page_id}")
-def wiki_page_json(page_id: str) -> dict[str, Any]:
+def wiki_page_json(page_id: str, syllabus: str = "Physics") -> dict[str, Any]:
     """Return wiki page JSON for the Next.js frontend."""
-    page, backend, warn = _store_get(page_id, allow_local=True)
+    store = AzureWikiStore(_syllabus_container(syllabus))
+    page = store.get_page(page_id)
+    backend, warn = ("local-first", "") if __import__("applimit.offline_storage", fromlist=["enabled"]).enabled() else ("azure", "")
     if not page:
         raise HTTPException(status_code=404, detail="Wiki page not found")
     out: dict[str, Any] = {
@@ -3173,13 +3190,15 @@ def _exam_public_payload(exam: dict[str, Any], user_email: str = "") -> dict[str
 
 
 @app.get("/api/exams")
-def list_exams(user_email: str = "") -> dict[str, Any]:
-    items, backend, warning = _store_search(query="", limit=200, allow_local=True)
+def list_exams(user_email: str = "", syllabus: str = "Physics") -> dict[str, Any]:
+    store = AzureWikiStore(_syllabus_container(syllabus))
+    items = store.search(query="", limit=200)
+    backend, warning = ("local-first", "") if __import__("applimit.offline_storage", fromlist=["enabled"]).enabled() else ("azure", "")
     exams: list[dict[str, Any]] = []
     for item in items:
         if item.get("page_type") != "exam":
             continue
-        exam, _, _ = _store_get(str(item.get("id") or ""), allow_local=True)
+        exam = store.get_page(str(item.get("id") or ""))
         if exam:
             exams.append(_exam_summary(exam, user_email))
     return {"exams": exams, "backend": backend, "warning": warning}
@@ -3233,8 +3252,10 @@ def create_exam_flashcards(exam_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/exams/{exam_id}")
-def get_exam(exam_id: str, user_email: str = "") -> dict[str, Any]:
-    exam, backend, warning = _store_get(exam_id.strip(), allow_local=True)
+def get_exam(exam_id: str, user_email: str = "", syllabus: str = "Physics") -> dict[str, Any]:
+    store = AzureWikiStore(_syllabus_container(syllabus))
+    exam = store.get_page(exam_id.strip())
+    backend, warning = ("local-first", "") if __import__("applimit.offline_storage", fromlist=["enabled"]).enabled() else ("azure", "")
     if not exam or exam.get("page_type") != "exam":
         raise HTTPException(status_code=404, detail="Exam not found")
     return {"exam": _exam_public_payload(exam, user_email), "backend": backend, "warning": warning}
@@ -3325,14 +3346,11 @@ def save_exam_status(exam_id: str, body: ExamStatusRequest) -> dict[str, Any]:
 
 
 @app.get("/api/wiki/list")
-def list_wiki_pages(q: str = "", tag: str = "", limit: int = 50) -> dict:
+def list_wiki_pages(q: str = "", tag: str = "", limit: int = 50, syllabus: str = "Physics") -> dict:
     tag_filter = _normalize_tag_filter(tag)
-    items, backend, warn = _store_search(
-        query=q,
-        tag=tag_filter,
-        limit=max(1, min(200, limit)),
-        allow_local=True,
-    )
+    store = AzureWikiStore(_syllabus_container(syllabus))
+    items = store.search(query=q, tag=tag_filter, limit=max(1, min(200, limit)))
+    backend, warn = ("local-first", "") if __import__("applimit.offline_storage", fromlist=["enabled"]).enabled() else ("azure", "")
     items = [item for item in items if item.get("page_type") not in {"exam", "flashcard_deck"}]
     return {
         "backend": backend,

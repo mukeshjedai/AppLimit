@@ -64,13 +64,14 @@ def _folder_depth(folders: list[dict[str, Any]], folder_id: str) -> int:
 class WikiFolderStore:
     """Persist wiki folder tree (folders + links) alongside page storage."""
 
-    def __init__(self, backend: str) -> None:
+    def __init__(self, backend: str, container_name: str | None = None) -> None:
         self._backend = backend
         if backend == "azure":
-            self._azure = AzureWikiStore()
+            self._azure = AzureWikiStore(container_name)
         else:
             base = os.environ.get("APPLIMIT_LOCAL_WIKI_DIR", "").strip()
-            self._local_dir = Path(base) if base else Path.cwd() / "wiki-data"
+            local_dir = Path(base) if base else Path.cwd() / "wiki-data"
+            self._local_dir = local_dir / (container_name or "") if container_name else local_dir
 
     def _local_tree_path(self) -> Path:
         d = self._local_dir / "folders"

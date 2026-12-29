@@ -76,6 +76,13 @@ def _page_list_item(page: dict[str, Any]) -> dict[str, Any]:
 
 
 def _blob_service_client():
+    from applimit.offline_storage import enabled, LocalFirstService
+    if enabled():
+        return LocalFirstService(_remote_blob_service_client)
+    return _remote_blob_service_client()
+
+
+def _remote_blob_service_client():
     """Azure Blob client: connection string if set, else account URL + DefaultAzureCredential."""
     try:
         from azure.storage.blob import BlobServiceClient
@@ -118,9 +125,9 @@ def _blob_service_client():
 
 
 class AzureWikiStore:
-    def __init__(self) -> None:
+    def __init__(self, container_name: str | None = None) -> None:
         self._service = _blob_service_client()
-        container = os.environ.get("APPLIMIT_AZURE_WIKI_CONTAINER", "applimit-wiki").strip()
+        container = (container_name or os.environ.get("APPLIMIT_AZURE_WIKI_CONTAINER", "applimit-wiki")).strip()
         self._container = container or "applimit-wiki"
 
     def _container_client(self):
