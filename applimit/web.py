@@ -146,6 +146,7 @@ class ManualWikiSaveRequest(BaseModel):
         None, description="If set, update this existing manual wiki page"
     )
     folder_id: str | None = Field(None, description="Folder to add a link when creating")
+    syllabus: str = Field("Physics", max_length=80)
     attachments: list[dict[str, Any]] | None = Field(
         None, description="Optional file attachment metadata to merge on save"
     )
@@ -161,6 +162,7 @@ class PostNotesSaveRequest(BaseModel):
         None, description="If set, update this existing post notes page"
     )
     folder_id: str | None = Field(None, description="Folder to add a link when creating")
+    syllabus: str = Field("Physics", max_length=80)
     auto_fallback_local: bool = Field(
         True, description="If Azure write fails, persist in local store."
     )
@@ -954,6 +956,39 @@ def _syllabus_container(syllabus: str | None) -> str:
     return base if name == "physics" else f"{base}-{name}"
 
 
+def _syllabus_store_get(page_id: str, syllabus: str, allow_local: bool = True):
+    from applimit.offline_storage import enabled
+
+    container = _syllabus_container(syllabus)
+    store = AzureWikiStore(container)
+    backend = "local-first" if enabled() else "azure"
+    try:
+        page = store.get_page(page_id)
+    except Exception as e:
+        if allow_local and not enabled():
+            return LocalWikiStore(container).get_page(page_id), "local", f"Azure read failed ({e}). Read from syllabus-local store."
+        raise
+    if page is None and allow_local and not enabled():
+        local_page = LocalWikiStore(container).get_page(page_id)
+        if local_page is not None:
+            return local_page, "local", "Page not found in Azure; loaded from syllabus-local store."
+    return page, backend, ""
+
+
+def _syllabus_store_save(page: dict[str, Any], syllabus: str, allow_local: bool = True):
+    from applimit.offline_storage import enabled
+
+    container = _syllabus_container(syllabus)
+    store = AzureWikiStore(container)
+    backend = "local-first" if enabled() else "azure"
+    try:
+        return store.save_page(page), backend, ""
+    except Exception as e:
+        if allow_local and not enabled():
+            return LocalWikiStore(container).save_page(page), "local", f"Azure save failed ({e}). Fell back to syllabus-local store."
+        raise
+
+
 def _store_save(page: dict[str, Any], allow_local: bool = True):
     store, backend, warn = _get_store_with_fallback(allow_local=allow_local)
     try:
@@ -1028,8 +1063,16 @@ def _store_get(page_id: str, allow_local: bool = True):
         raise
 
 
-def _folder_store_with_fallback(allow_local: bool = True) -> tuple[WikiFolderStore, str, str | None]:
+def _folder_store_with_fallback(allow_local: bool = True, container_name: str | None = None) -> tuple[WikiFolderStore, str, str | None]:
     warn: str | None = None
+    if container_name:
+        try:
+            AzureWikiStore(container_name)
+            return WikiFolderStore("azure", container_name), "azure", warn
+        except Exception as e:
+            if not allow_local:
+                raise
+            return WikiFolderStore("local", container_name), "local", f"Azure folder store unavailable ({e}). Using local folders."
     try:
         store, backend = get_wiki_folder_store(allow_local=False)
         return store, backend, warn
@@ -1046,12 +1089,15 @@ def _maybe_link_page_to_folder(
     title: str,
     *,
     is_new: bool,
+    syllabus: str = "Physics",
 ) -> str | None:
     fid = (folder_id or "").strip()
     if not fid or not is_new:
         return None
     try:
-        store, _, _ = _folder_store_with_fallback(allow_local=True)
+        store, _, _ = _folder_store_with_fallback(
+            allow_local=True, container_name=_syllabus_container(syllabus)
+        )
         store.create_link(fid, title or "Untitled", f"/wiki/{page_id}", page_id)
     except Exception as e:
         return f"Page saved but folder link failed: {e}"
@@ -1924,7 +1970,7 @@ def save_manual_wiki(body: ManualWikiSaveRequest) -> dict[str, Any]:
     existing_page: dict[str, Any] | None = None
     if body.page_id:
         pid = body.page_id.strip()
-        existing_page, _, _ = _store_get(pid, allow_local=True)
+        existing_page, _, _ = _syllabus_store_get(pid, body.syllabus, allow_local=True)
         if not existing_page:
             raise HTTPException(status_code=404, detail="Wiki page not found")
         if existing_page.get("page_type") != "manual":
@@ -1961,19 +2007,19 @@ def save_manual_wiki(body: ManualWikiSaveRequest) -> dict[str, Any]:
     elif existing_page and existing_page.get("attachments"):
         page["attachments"] = page_attachments(existing_page)
     try:
-        saved, backend, warn = _store_save(
-            page, allow_local=bool(body.auto_fallback_local)
+        saved, backend, warn = _syllabus_store_save(
+            page, body.syllabus, allow_local=bool(body.auto_fallback_local)
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     folder_warn = _maybe_link_page_to_folder(
-        body.folder_id, saved["id"], title, is_new=not body.page_id
+        body.folder_id, saved["id"], title, is_new=not body.page_id, syllabus=body.syllabus
     )
     if folder_warn:
         warn = f"{warn}; {folder_warn}" if warn else folder_warn
     return {
         "id": saved["id"],
-        "url": f"/wiki/{saved['id']}",
+        "url": f"/wiki/{saved['id']}?syllabus={urllib.parse.quote(body.syllabus, safe='')}",
         "backend": backend,
         "warning": warn,
     }
@@ -1986,7 +2032,7 @@ def save_post_notes_wiki(body: PostNotesSaveRequest) -> dict[str, Any]:
     title = (body.title or "").strip() or "Untitled"
     if body.page_id:
         pid = body.page_id.strip()
-        existing, _, _ = _store_get(pid, allow_local=True)
+        existing, _, _ = _syllabus_store_get(pid, body.syllabus, allow_local=True)
         if not existing:
             raise HTTPException(status_code=404, detail="Wiki page not found")
         if existing.get("page_type") != "post_notes":
@@ -2013,19 +2059,19 @@ def save_post_notes_wiki(body: PostNotesSaveRequest) -> dict[str, Any]:
             "updated_at": _utc_now_iso(),
         }
     try:
-        saved, backend, warn = _store_save(
-            page, allow_local=bool(body.auto_fallback_local)
+        saved, backend, warn = _syllabus_store_save(
+            page, body.syllabus, allow_local=bool(body.auto_fallback_local)
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     folder_warn = _maybe_link_page_to_folder(
-        body.folder_id, saved["id"], title, is_new=not body.page_id
+        body.folder_id, saved["id"], title, is_new=not body.page_id, syllabus=body.syllabus
     )
     if folder_warn:
         warn = f"{warn}; {folder_warn}" if warn else folder_warn
     return {
         "id": saved["id"],
-        "url": f"/wiki/{saved['id']}",
+        "url": f"/wiki/{saved['id']}?syllabus={urllib.parse.quote(body.syllabus, safe='')}",
         "backend": backend,
         "warning": warn,
     }
@@ -2985,9 +3031,7 @@ def update_wiki_page_tags(page_id: str, body: WikiTagsUpdateRequest) -> dict[str
 @app.get("/api/wiki/pages/{page_id}")
 def wiki_page_json(page_id: str, syllabus: str = "Physics") -> dict[str, Any]:
     """Return wiki page JSON for the Next.js frontend."""
-    store = AzureWikiStore(_syllabus_container(syllabus))
-    page = store.get_page(page_id)
-    backend, warn = ("local-first", "") if __import__("applimit.offline_storage", fromlist=["enabled"]).enabled() else ("azure", "")
+    page, backend, warn = _syllabus_store_get(page_id, syllabus, allow_local=True)
     if not page:
         raise HTTPException(status_code=404, detail="Wiki page not found")
     out: dict[str, Any] = {

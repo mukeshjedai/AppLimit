@@ -245,12 +245,11 @@ class AzureWikiStore:
 
 
 class LocalWikiStore:
-    def __init__(self) -> None:
+    def __init__(self, container_name: str | None = None) -> None:
         base = os.environ.get("APPLIMIT_LOCAL_WIKI_DIR", "").strip()
-        if base:
-            self._dir = Path(base)
-        else:
-            self._dir = Path.cwd() / "wiki-data"
+        self._dir = Path(base) if base else Path.cwd() / "wiki-data"
+        if container_name:
+            self._dir = self._dir / container_name
         self._dir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, page_id: str) -> Path:
