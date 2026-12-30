@@ -1228,8 +1228,16 @@ def wiki_folders_tree(syllabus: str = "Physics") -> dict[str, Any]:
 
 
 @app.get("/api/wiki/folders/flat")
-def wiki_folders_flat() -> dict[str, Any]:
-    store, backend, warn = _folder_store_with_fallback(allow_local=True)
+def wiki_folders_flat(syllabus: str = "Physics") -> dict[str, Any]:
+    container = _syllabus_container(syllabus)
+    from applimit.offline_storage import enabled
+    if enabled():
+        store, backend, warn = WikiFolderStore("azure", container), "local-first", None
+    else:
+        try:
+            store, backend, warn = WikiFolderStore("azure", container), "azure", None
+        except Exception as e:
+            store, backend, warn = WikiFolderStore("local", container), "local", str(e)
     return {"folders": store.list_flat(), "backend": backend, "warning": warn}
 
 
